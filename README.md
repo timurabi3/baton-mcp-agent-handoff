@@ -13,7 +13,7 @@
 </p>
 
 <h1 align="center">🏃 Baton</h1>
-<p align="center"><b>The relay baton for your AI coding agents.</b><br>
+<p align="center"><b>The relay baton for your AI coding agents — an MCP server for Claude Code ⇄ Codex handoff.</b><br>
 When one agent runs out of context and stops, the next one picks up exactly where it left off — even if it's a different agent.</p>
 
 <p align="center">
@@ -52,7 +52,7 @@ Baton writes the **intent to disk** in a format both sides read:
 No install step — it runs straight from GitHub via `npx`:
 
 ```bash
-npx -y github:timurabi3/baton-mcp
+npx -y github:timurabi3/baton-mcp-agent-handoff
 ```
 
 <details>
@@ -60,7 +60,7 @@ npx -y github:timurabi3/baton-mcp
 
 ```bash
 # BATON_AGENT tags this agent in every handoff
-claude mcp add baton -e BATON_AGENT=claude-code -- npx -y github:timurabi3/baton-mcp
+claude mcp add baton -e BATON_AGENT=claude-code -- npx -y github:timurabi3/baton-mcp-agent-handoff
 ```
 </details>
 
@@ -70,7 +70,7 @@ claude mcp add baton -e BATON_AGENT=claude-code -- npx -y github:timurabi3/baton
 ```toml
 [mcp_servers.baton]
 command = "npx"
-args = ["-y", "github:timurabi3/baton-mcp"]
+args = ["-y", "github:timurabi3/baton-mcp-agent-handoff"]
 env = { BATON_AGENT = "codex" }
 ```
 </details>
