@@ -7,13 +7,13 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-a78bfa.svg?style=flat-square"></a>
   <img alt="Node >= 18" src="https://img.shields.io/badge/node-%E2%89%A518-3c873a.svg?style=flat-square&logo=node.js&logoColor=white">
   <img alt="Dependencies: zero" src="https://img.shields.io/badge/dependencies-0-22d3ee.svg?style=flat-square">
-  <img alt="Protocol: MCP" src="https://img.shields.io/badge/protocol-MCP-818cf8.svg?style=flat-square">
-  <img alt="Works with Claude Code and Codex" src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex-c4b5fd.svg?style=flat-square">
+  <img alt="Protocol: MCP + Agent Skill" src="https://img.shields.io/badge/protocol-MCP%20%2B%20skills.sh-818cf8.svg?style=flat-square">
+  <img alt="Works with Claude Code, Codex, Cursor, Antigravity" src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Cursor%20%C2%B7%20Antigravity-c4b5fd.svg?style=flat-square">
   <img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square">
 </p>
 
 <h1 align="center">🏃 Baton</h1>
-<p align="center"><b>The relay baton for your AI coding agents — an MCP server for Claude Code ⇄ Codex handoff.</b><br>
+<p align="center"><b>The relay baton for your AI coding agents — one-line Agent Skill + zero-dependency MCP server for Claude Code ⇄ Codex handoff.</b><br>
 When one agent runs out of context and stops, the next one picks up exactly where it left off — even if it's a different agent.</p>
 
 <p align="center">
@@ -22,9 +22,70 @@ When one agent runs out of context and stops, the next one picks up exactly wher
 
 ---
 
-Baton is a tiny, **zero-dependency** [MCP](https://modelcontextprotocol.io) server that gives your agents a shared, on-disk **handoff baton**. One `.baton/` folder per project becomes the shared brain that survives the death of any single session.
+Baton is a tiny, **zero-dependency** [skills.sh](https://skills.sh) Agent Skill and [MCP](https://modelcontextprotocol.io) server that gives your agents a shared, on-disk **handoff baton**. One `.baton/` folder per project becomes the shared brain that survives the death of any single session.
 
-Works with **Claude Code**, **Codex**, and any MCP-capable client.
+Works with **Claude Code**, **Codex**, **Cursor**, **Windsurf**, **Antigravity**, **OpenCode**, **Gemini CLI**, **Hermes**, and any MCP-capable client. Website: **[batonprotocol.top](https://batonprotocol.top/)**.
+
+## Install (one-liner)
+
+Install the Baton skill across your AI coding agents via **[skills.sh](https://skills.sh)**:
+
+```bash
+npx skills add timurabi3/baton-mcp-agent-handoff
+```
+
+That's it — the skill ships with a zero-dependency bundled CLI (`skills/baton/scripts/baton.mjs`), so your agents can immediately pick up and pass batons with zero manual config editing.
+
+### Optional: auto-register the native MCP server
+
+Want native `baton_*` MCP tools wired automatically into Claude Code, Codex, Cursor, Windsurf, Antigravity, Gemini CLI, OpenCode, and Claude Desktop? Run:
+
+```bash
+npx -y github:timurabi3/baton-mcp-agent-handoff install
+```
+
+*(Preview changes first with `--dry-run`, pick specific clients with `--agent claude-code,codex`, or cleanly remove with `--uninstall`.)*
+
+<details>
+<summary><b>Manual MCP config (Claude Code, Codex, Antigravity, Cursor, Hermes)</b></summary>
+
+#### Claude Code
+```bash
+claude mcp add baton -e BATON_AGENT=claude-code -- npx -y github:timurabi3/baton-mcp-agent-handoff
+```
+
+#### Codex — `~/.codex/config.toml`
+```toml
+[mcp_servers.baton]
+command = "npx"
+args = ["-y", "github:timurabi3/baton-mcp-agent-handoff"]
+env = { BATON_AGENT = "codex" }
+```
+
+#### Antigravity / Cursor — `mcp_config.json` / `~/.cursor/mcp.json`
+```json
+{
+  "mcpServers": {
+    "baton": {
+      "command": "npx",
+      "args": ["-y", "github:timurabi3/baton-mcp-agent-handoff"],
+      "env": { "BATON_AGENT": "antigravity" }
+    }
+  }
+}
+```
+
+#### Hermes — `~/.hermes/config.yaml`
+```yaml
+mcp_servers:
+  baton:
+    command: npx
+    args: ["-y", "github:timurabi3/baton-mcp-agent-handoff"]
+    env:
+      BATON_AGENT: hermes
+```
+
+</details>
 
 ## The problem
 
@@ -47,38 +108,6 @@ Baton writes the **intent to disk** in a format both sides read:
 
 `baton_init` also bridges `CLAUDE.md` ⇄ `AGENTS.md` with a symlink, so both agents load the *same* instructions instead of one starting blind.
 
-## Install
-
-No install step — it runs straight from GitHub via `npx`:
-
-```bash
-npx -y github:timurabi3/baton-mcp-agent-handoff
-```
-
-<details>
-<summary><b>Claude Code</b></summary>
-
-```bash
-# BATON_AGENT tags this agent in every handoff
-claude mcp add baton -e BATON_AGENT=claude-code -- npx -y github:timurabi3/baton-mcp-agent-handoff
-```
-</details>
-
-<details>
-<summary><b>Codex</b> — <code>~/.codex/config.toml</code></summary>
-
-```toml
-[mcp_servers.baton]
-command = "npx"
-args = ["-y", "github:timurabi3/baton-mcp-agent-handoff"]
-env = { BATON_AGENT = "codex" }
-```
-</details>
-
-Then add one line to your instructions (`CLAUDE.md` / `AGENTS.md`):
-
-> **At session start, call `baton_pick_up`. Before you stop, call `baton_pass`.**
-
 ## The relay in practice
 
 <p align="center">
@@ -100,28 +129,29 @@ Codex       ──(fresh session)────────▶ baton_pick_up  ◀�
 14:31 [codex]       pass: rebuilt venvs, wired both agents
 ```
 
-## Tools
+## Tools & CLI
 
-| Tool | When to call it |
-|---|---|
-| `baton_status` | Session start — is there a baton here? |
-| `baton_pick_up` | **Continue where the last agent left off.** Returns the full handoff + recent ledger. |
-| `baton_pass` | Stopping — record where you left off (merges state, rewrites `HANDOFF.md`). |
-| `baton_log` | Drop a mid-task progress breadcrumb. |
-| `baton_history` | Read the recent ledger. |
-| `baton_init` | Create `.baton/` and bridge `CLAUDE.md` ⇄ `AGENTS.md`. |
+| MCP Tool | CLI subcommand | When to call it |
+|---|---|---|
+| `baton_status` | `status` | Session start — is there a baton here? |
+| `baton_pick_up` | `pick-up` | **Continue where the last agent left off.** Returns the full handoff + recent ledger. |
+| `baton_pass` | `pass` | Stopping — record where you left off (merges state, rewrites `HANDOFF.md`). |
+| `baton_log` | `log` | Drop a mid-task progress breadcrumb. |
+| `baton_history` | `history` | Read the recent ledger. |
+| `baton_init` | `init` | Create `.baton/` and bridge `CLAUDE.md` ⇄ `AGENTS.md`. |
+| — | `install` | Auto-register the Baton MCP server in detected local agents. |
 
 ## Design notes
 
-- **Zero dependencies.** MCP stdio is newline-delimited JSON-RPC 2.0 — implemented directly, so `npx` works offline and the whole server is auditable in a single file.
-- **stdout is protocol-only**; all logs go to stderr.
+- **Zero dependencies.** MCP stdio JSON-RPC 2.0, the standalone skill CLI, and the multi-agent MCP auto-installer are implemented purely with Node.js built-ins — fast, offline-friendly, and auditable.
+- **stdout is protocol-only** in MCP mode; all logs go to stderr.
 - Storage is per-project (`.baton/` under the project root; override with `BATON_PROJECT`).
 - The full on-disk contract lives in [`PROTOCOL.md`](PROTOCOL.md) — an open, agent-neutral convention, not something private to one vendor.
 
 ## Good to know
 
 - The baton is **shared, plain-text state** — read and edit `.baton/` by hand any time; there's no database and no lock-in.
-- An unrelated package named `baton-mcp` exists on npm. Install from GitHub as shown above.
+- An unrelated package named `baton-mcp` exists on npm. Install via `npx skills add timurabi3/baton-mcp-agent-handoff` or `npx -y github:timurabi3/baton-mcp-agent-handoff install`.
 
 ## License
 

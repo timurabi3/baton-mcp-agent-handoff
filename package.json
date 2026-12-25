@@ -1,13 +1,14 @@
 {
   "name": "@timurabi3/baton-mcp",
-  "version": "0.1.0",
-  "description": "Continues where you left off. A shared session-handoff MCP server that lets Claude Code, Codex, and any MCP agent resume each other's work.",
+  "version": "0.2.0",
+  "description": "Continues where you left off. A shared session-handoff skill and MCP server that lets Claude Code, Codex, Cursor, Antigravity, and any agent resume each other's work.",
   "type": "module",
   "bin": {
     "baton-mcp": "server.mjs"
   },
   "files": [
     "server.mjs",
+    "skills",
     "PROTOCOL.md",
     "README.md",
     "LICENSE"
@@ -22,8 +23,12 @@
   "keywords": [
     "mcp",
     "model-context-protocol",
+    "agent-skills",
+    "skills-sh",
     "claude-code",
     "codex",
+    "cursor",
+    "antigravity",
     "agent",
     "handoff",
     "session",
@@ -37,7 +42,7 @@
   "bugs": {
     "url": "https://github.com/timurabi3/baton-mcp-agent-handoff/issues"
   },
-  "homepage": "https://github.com/timurabi3/baton-mcp-agent-handoff#readme",
-  "author": "Timur Abi",
+  "homepage": "https://batonprotocol.top/",
+  "author": "Timur Oral",
   "license": "MIT"
 }
