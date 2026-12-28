@@ -1,6 +1,6 @@
 {
   "name": "@timurabi3/baton-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Continues where you left off. A shared session-handoff skill and MCP server that lets Claude Code, Codex, Cursor, Antigravity, and any agent resume each other's work.",
   "type": "module",
   "bin": {

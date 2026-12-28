@@ -98,7 +98,7 @@ test("initialize returns serverInfo", async () => {
   try {
     const res = await c.rpc("initialize", {});
     assert.equal(res.result.serverInfo.name, "baton");
-    assert.equal(res.result.serverInfo.version, "0.2.0");
+    assert.equal(res.result.serverInfo.version, "0.2.1");
     assert.ok(res.result.protocolVersion, "protocolVersion present");
   } finally {
     c.close();
@@ -507,7 +507,7 @@ test("standalone skill CLI interoperates seamlessly with MCP stdio server", asyn
 
     const ver = spawnSync(process.execPath, [SKILL_CLI, "--version"], { encoding: "utf8" });
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout.trim(), "0.2.0");
+    assert.equal(ver.stdout.trim(), "0.2.1");
 
     // Pass from standalone skill CLI
     const passCli = spawnSync(

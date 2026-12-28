@@ -150,7 +150,8 @@ Codex       ──(fresh session)────────▶ baton_pick_up  ◀�
 
 ## Good to know
 
-- The baton is **shared, plain-text state** — read and edit `.baton/` by hand any time; there's no database and no lock-in.
+- Each pass merges the previous state under a per-project lock. All agents writing to the same project should use Baton 0.2.1 or later. Reload older MCP processes after upgrading and refresh any standalone skill copies.
+- If the previous JSON is invalid or only a human handoff exists, the next pass saves the original under a private `.baton/recovery-*` directory. See [recovery after an interruption](PROTOCOL.md#recovery-after-an-interruption).
 - An unrelated package named `baton-mcp` exists on npm. Install via `npx skills add timurabi3/baton-mcp-agent-handoff` or `npx -y github:timurabi3/baton-mcp-agent-handoff install`.
 
 ## License

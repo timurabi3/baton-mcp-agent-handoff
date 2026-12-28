@@ -4,23 +4,34 @@
 // and is also imported by the root MCP stdio server (`server.mjs`).
 
 import {
+  accessSync,
   appendFileSync,
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  fstatSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  unlinkSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
+  readSync,
   readlinkSync,
   realpathSync,
   renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SERVER_NAME = "baton";
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.2.1";
 export const PROTOCOL_VERSION = "2024-11-05";
 export const REPO_SLUG = "timurabi3/baton-mcp-agent-handoff";
 export const NPX_SPEC = `github:${REPO_SLUG}`;
@@ -45,41 +56,171 @@ const nowISO = () => new Date().toISOString();
 
 // --- state io --------------------------------------------------------------
 export function ensureDir(root) {
-  const d = batonDir(root);
-  if (!existsSync(d)) mkdirSync(d, { recursive: true });
+  mkdirSync(batonDir(root), { recursive: true, mode: 0o700 });
+}
+
+function regularFile(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) throw new Error(`Expected a regular file at ${path}`);
+  return stat;
+}
+
+function checkLists(value) {
+  for (const key of ["done", "next", "watchOut", "openQuestions", "files"]) {
+    if (value[key] !== undefined &&
+        (!Array.isArray(value[key]) || value[key].some(item => typeof item !== "string"))) {
+      throw new Error(`${key} must be an array of strings.`);
+    }
+  }
 }
 
 export function loadState(root) {
-  const p = statePath(root);
-  if (!existsSync(p)) return null;
+  const path = statePath(root);
+  if (!regularFile(path)) return null;
+  const raw = readFileSync(path, "utf8");
   try {
-    return JSON.parse(readFileSync(p, "utf8"));
-  } catch (e) {
-    log("corrupt baton.json:", e.message);
+    const state = JSON.parse(raw);
+    if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error();
+    if (state.passCount !== undefined &&
+        (!Number.isSafeInteger(state.passCount) || state.passCount < 0)) throw new Error();
+    checkLists(state);
+    return state;
+  } catch {
+    // SyntaxError messages can contain fragments of a private handoff.
+    log("corrupt baton.json: invalid state. A new pass will save a recovery copy.");
     return null;
   }
 }
 
-export function saveState(root, s) {
+// Keep the lock across the read, merge, both renames and append. A timestamp
+// alone cannot distinguish a crashed writer from a slow one on another host.
+function withPassLock(root, operation) {
   ensureDir(root);
-  writeFileSync(statePath(root), JSON.stringify(s, null, 2));
+  const path = join(batonDir(root), ".pass.lock");
+  const until = performance.now() + 10000;
+  const delay = new Int32Array(new SharedArrayBuffer(4));
+  let fd;
+  while (fd === undefined) {
+    try {
+      fd = openSync(path, "wx", 0o600);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      if (performance.now() >= until) {
+        throw new Error(`Another pass holds ${path}. Verify the writer has stopped before moving its lock.`);
+      }
+      Atomics.wait(delay, 0, 0, 16);
+    }
+  }
+  try {
+    writeFileSync(fd, JSON.stringify({ host: hostname(), pid: process.pid, started: nowISO() }));
+    return operation();
+  } finally {
+    try {
+      const current = lstatSync(path, { throwIfNoEntry: false });
+      const held = fstatSync(fd);
+      if (current && held.dev === current.dev && held.ino === current.ino) unlinkSync(path);
+    } finally { closeSync(fd); }
+  }
+}
+
+// Prepare complete files on their own filesystems. Readers see either the old
+// or the new file. Retain the previous bytes until every operation succeeds.
+function replaceFiles(entries, finish = () => {}) {
+  const staged = [];
+  try {
+    for (const [path, content] of entries) {
+      const previous = regularFile(path);
+      if (previous) accessSync(path, constants.W_OK);
+      const dir = mkdtempSync(join(dirname(path), ".baton-write-"));
+      const item = { dir, path, previous, next: join(dir, "next"), saved: join(dir, "original") };
+      staged.push(item);
+      if (previous && entries.length > 1) copyFileSync(path, item.saved);
+      writeFileSync(item.next, content, { mode: 0o600, flag: "wx" });
+      if (previous) chmodSync(item.next, previous.mode & 0o777);
+    }
+    for (const item of staged) {
+      const current = regularFile(item.path);
+      if (current?.ino !== item.previous?.ino || current?.ctimeMs !== item.previous?.ctimeMs) {
+        throw new Error(`File changed during the write: ${item.path}`);
+      }
+      renameSync(item.next, item.path);
+      item.published = true;
+    }
+    finish();
+  } catch (error) {
+    for (const item of staged.reverse()) {
+      if (!item.published) continue;
+      try {
+        if (item.previous) renameSync(item.saved, item.path);
+        else unlinkSync(item.path);
+      } catch {
+        item.keep = true;
+        log("Rollback incomplete. Inspect", item.dir);
+      }
+    }
+    throw error;
+  } finally {
+    for (const item of staged) {
+      if (!item.keep) rmSync(item.dir, { recursive: true, force: true });
+    }
+  }
+}
+
+export function saveState(root, state) {
+  withPassLock(root, () => replaceFiles([[statePath(root), JSON.stringify(state, null, 2)]]));
 }
 
 export function appendLedger(root, entry) {
   ensureDir(root);
-  appendFileSync(ledgerPath(root), JSON.stringify(entry) + "\n");
+  const path = ledgerPath(root);
+  const previous = regularFile(path);
+  // A crash may leave an incomplete line. Never join a new record to it.
+  let prefix = "";
+  if (previous?.size) {
+    const fd = openSync(path, "r");
+    try {
+      const last = Buffer.alloc(1);
+      readSync(fd, last, 0, 1, previous.size - 1);
+      if (last[0] !== 10) prefix = "\n";
+    } finally { closeSync(fd); }
+  }
+  appendFileSync(path, prefix + JSON.stringify(entry) + "\n", { mode: 0o600 });
 }
 
 export function readLedger(root, limit = 20) {
-  const p = ledgerPath(root);
-  if (!existsSync(p)) return [];
-  const lines = readFileSync(p, "utf8").split("\n").filter(Boolean);
-  return lines
-    .slice(-limit)
-    .map((l) => {
-      try { return JSON.parse(l); } catch { return null; }
-    })
-    .filter(Boolean);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer.");
+  const path = ledgerPath(root);
+  let end = regularFile(path)?.size;
+  if (!end) return [];
+  const fd = openSync(path, "r");
+  const rows = [];
+  const fragments = [];
+  function readLine() {
+    // Decode after assembly. A chunk may end in the middle of a UTF-8 character.
+    const line = Buffer.concat(fragments.reverse()).toString("utf8");
+    fragments.length = 0;
+    if (!line) return;
+    try {
+      const row = JSON.parse(line);
+      if (row && typeof row === "object" && !Array.isArray(row)) rows.push(row);
+    } catch { /* An interrupted entry is not a history item. */ }
+  }
+  try {
+    while (end > 0 && rows.length < limit) {
+      const block = Buffer.alloc(Math.min(16384, end));
+      end -= block.length;
+      let right = readSync(fd, block, 0, block.length, end);
+      for (let i = right - 1; i >= 0 && rows.length < limit; i--) {
+        if (block[i] !== 10) continue;
+        fragments.push(block.subarray(i + 1, right));
+        readLine();
+        right = i;
+      }
+      fragments.push(block.subarray(0, right));
+    }
+    if (rows.length < limit) readLine();
+    return rows.reverse();
+  } finally { closeSync(fd); }
 }
 
 // --- HANDOFF.md human-readable mirror --------------------------------------
@@ -175,29 +316,51 @@ export function batonPickUp(args = {}, agentOverride) {
 
 export function batonPass(args = {}, agentOverride) {
   const agent = defaultAgent(agentOverride || args.agent);
-  if (!args.handoffNote || !String(args.handoffNote).trim()) {
-    throw new Error("handoffNote is required (pass --note \"...\").");
+  if (typeof args.handoffNote !== "string" || !args.handoffNote.trim()) {
+    throw new Error('handoffNote is required (pass --note "...").');
+  }
+  checkLists(args);
+  for (const key of ["task", "goal", "status"]) {
+    if (args[key] !== undefined && typeof args[key] !== "string") {
+      throw new Error(`${key} must be a string.`);
+    }
+  }
+  if (args.status !== undefined && !["in_progress", "blocked", "done"].includes(args.status)) {
+    throw new Error("status must be in_progress, blocked or done.");
   }
   const root = projectRoot(args);
-  const prev = loadState(root) || { passCount: 0, done: [], watchOut: [] };
-  const s = {
-    task: args.task ?? prev.task ?? "untitled",
-    goal: args.goal ?? prev.goal ?? "",
-    status: args.status ?? prev.status ?? "in_progress",
-    handoffNote: args.handoffNote,
-    done: [...(prev.done || []), ...(args.done || [])],
-    next: args.next ?? prev.next ?? [],
-    openQuestions: args.openQuestions ?? prev.openQuestions ?? [],
-    watchOut: [...(prev.watchOut || []), ...(args.watchOut || [])],
-    files: args.files ?? prev.files ?? [],
-    lastAgent: agent,
-    updatedAt: nowISO(),
-    passCount: (prev.passCount || 0) + 1,
-  };
-  saveState(root, s);
-  writeFileSync(handoffPath(root), renderHandoff(s));
-  appendLedger(root, { t: s.updatedAt, agent, event: "pass", pass: s.passCount, note: args.handoffNote });
-  return `🏃 BATON PASSED by ${agent} (pass #${s.passCount}, status=${s.status}).\nHANDOFF.md + .baton/ updated. Next agent: call baton_pick_up.`;
+  return withPassLock(root, () => {
+    const prev = loadState(root);
+    const mirror = regularFile(handoffPath(root));
+    regularFile(ledgerPath(root));
+    if (!prev && (mirror || regularFile(statePath(root)))) {
+      const dir = mkdtempSync(join(batonDir(root), "recovery-"));
+      writeFileSync(join(dir, ".gitignore"), "*\n", { mode: 0o600 });
+      if (regularFile(statePath(root))) copyFileSync(statePath(root), join(dir, "baton.json"));
+      if (mirror) copyFileSync(handoffPath(root), join(dir, "HANDOFF.md"));
+      log("Previous handoff saved in", dir);
+    }
+    const s = {
+      ...prev,
+      task: args.task ?? prev?.task ?? "untitled",
+      goal: args.goal ?? prev?.goal ?? "",
+      status: args.status ?? prev?.status ?? "in_progress",
+      handoffNote: args.handoffNote,
+      done: [...(prev?.done || []), ...(args.done || [])],
+      next: args.next ?? prev?.next ?? [],
+      openQuestions: args.openQuestions ?? prev?.openQuestions ?? [],
+      watchOut: [...(prev?.watchOut || []), ...(args.watchOut || [])],
+      files: args.files ?? prev?.files ?? [],
+      lastAgent: agent,
+      updatedAt: nowISO(),
+      passCount: (prev?.passCount ?? 0) + 1,
+    };
+    replaceFiles([
+      [handoffPath(root), renderHandoff(s)],
+      [statePath(root), JSON.stringify(s, null, 2)],
+    ], () => appendLedger(root, { t: s.updatedAt, agent, event: "pass", pass: s.passCount, note: s.handoffNote }));
+    return `🏃 BATON PASSED by ${agent} (pass #${s.passCount}, status=${s.status}).\nHANDOFF.md + .baton/ updated. Next agent: call baton_pick_up.`;
+  });
 }
 
 export function batonLog(args = {}, agentOverride) {
@@ -212,7 +375,7 @@ export function batonLog(args = {}, agentOverride) {
 
 export function batonHistory(args = {}) {
   const root = projectRoot(args);
-  const entries = readLedger(root, args.limit || 25);
+  const entries = readLedger(root, args.limit ?? 25);
   if (!entries.length) return "Empty ledger.";
   return entries
     .map((e) => `${e.t} [${e.agent}] ${e.event}${e.note ? ": " + e.note : ""}`)
@@ -230,10 +393,8 @@ export function batonInit(args = {}, agentOverride) {
 
 // --- MCP auto-installer for detected AI coding agents ----------------------
 function atomicWriteFile(filePath, content) {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.baton-tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content, "utf8");
-  renameSync(tmp, filePath);
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  replaceFiles([[filePath, content]]);
 }
 
 function claudeDesktopConfigPath(home, platform) {
@@ -357,13 +518,13 @@ function codexTomlBlock(agentTag) {
 }
 
 function patchCodexToml(raw, { uninstall, force, agentTag }) {
-  const sectionRe = /^\[mcp_servers\.baton\][ \t]*\r?\n(?:(?!\[)[^\r\n]*(?:\r?\n|$))*/m;
+  const sectionRe = /^[ \t]*\[mcp_servers\.baton\][ \t]*(?:#[^\r\n]*)?(?:\r?\n|$)(?:(?![ \t]*\[)[^\r\n]+(?:\r?\n|$)|\r?\n)*/m;
   const hasSection = sectionRe.test(raw);
   const desired = codexTomlBlock(agentTag);
 
   if (uninstall) {
     if (!hasSection) return { status: "not_found", next: raw };
-    const cleaned = raw.replace(sectionRe, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+    const cleaned = raw.replace(sectionRe, "").trimEnd();
     return { status: "removed", next: cleaned ? cleaned + "\n" : "" };
   }
 
@@ -384,8 +545,8 @@ function patchJsonConfig(raw, { rootKey, entry, uninstall, force }) {
   if (raw.trim().length > 0) {
     try {
       data = JSON.parse(raw);
-    } catch (e) {
-      return { status: "error", error: `invalid JSON (${e.message})` };
+    } catch {
+      return { status: "error", error: "invalid JSON" };
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       return { status: "error", error: "top-level JSON value is not an object" };
@@ -393,6 +554,9 @@ function patchJsonConfig(raw, { rootKey, entry, uninstall, force }) {
   }
 
   const container = data[rootKey];
+  if (container !== undefined && (!container || typeof container !== "object" || Array.isArray(container))) {
+    return { status: "error", error: `${rootKey} must be an object` };
+  }
   const hasExisting = Boolean(container && typeof container === "object" && !Array.isArray(container) && Object.prototype.hasOwnProperty.call(container, "baton"));
 
   if (uninstall) {
@@ -412,7 +576,7 @@ function patchJsonConfig(raw, { rootKey, entry, uninstall, force }) {
     return { status: "updated", next: JSON.stringify(data, null, 2) + "\n" };
   }
 
-  if (!data[rootKey] || typeof data[rootKey] !== "object" || Array.isArray(data[rootKey])) {
+  if (container === undefined) {
     data[rootKey] = {};
   }
   data[rootKey].baton = entry;
@@ -445,34 +609,43 @@ export function installMcp(options = {}) {
 
   const results = [];
   for (const t of selected) {
-    const existed = existsSync(t.configPath);
-    if (uninstall && !existed) {
-      results.push({ agent: t.id, label: t.label, path: t.configPath, status: "not_found" });
-      continue;
-    }
-    const raw = existed ? readFileSync(t.configPath, "utf8") : "";
-    let outcome;
-    if (t.format === "toml-codex") {
-      outcome = patchCodexToml(raw, { uninstall, force, agentTag: t.agentTag });
-    } else if (t.format === "json-opencode") {
-      outcome = patchJsonConfig(raw, { rootKey: "mcp", entry: t.entry, uninstall, force });
-    } else {
-      outcome = patchJsonConfig(raw, { rootKey: "mcpServers", entry: t.entry, uninstall, force });
-    }
+    try {
+      const existed = regularFile(t.configPath);
+      if (uninstall && !existed) {
+        results.push({ agent: t.id, label: t.label, path: t.configPath, status: "not_found" });
+        continue;
+      }
+      const raw = existed ? readFileSync(t.configPath, "utf8") : "";
+      let outcome;
+      if (t.format === "toml-codex") {
+        outcome = patchCodexToml(raw, { uninstall, force, agentTag: t.agentTag });
+      } else if (t.format === "json-opencode") {
+        outcome = patchJsonConfig(raw, { rootKey: "mcp", entry: t.entry, uninstall, force });
+      } else {
+        outcome = patchJsonConfig(raw, { rootKey: "mcpServers", entry: t.entry, uninstall, force });
+      }
 
-    const willWrite = ["installed", "updated", "removed"].includes(outcome.status);
-    if (willWrite && !dryRun) {
-      atomicWriteFile(t.configPath, outcome.next);
-    }
+      const preview = { installed: "would_install", updated: "would_update", removed: "would_remove" }[outcome.status];
+      if (preview && !dryRun) {
+        const current = regularFile(t.configPath);
+        if (current?.ino !== existed?.ino || current?.ctimeMs !== existed?.ctimeMs) {
+          throw new Error("Agent config changed during installation");
+        }
+        atomicWriteFile(t.configPath, outcome.next);
+      }
 
-    results.push({
-      agent: t.id,
-      label: t.label,
-      path: t.configPath,
-      status: dryRun && willWrite ? `would_${outcome.status.replace(/ed$/, "")}` : outcome.status,
-      ...(outcome.custom ? { custom: true } : {}),
-      ...(outcome.error ? { error: outcome.error } : {}),
-    });
+      results.push({
+        agent: t.id,
+        label: t.label,
+        path: t.configPath,
+        status: dryRun && preview ? preview : outcome.status,
+        ...(outcome.custom ? { custom: true } : {}),
+        ...(outcome.error ? { error: outcome.error } : {}),
+      });
+    } catch (error) {
+      // One unavailable or linked config must not prevent setup for other clients.
+      results.push({ agent: t.id, label: t.label, path: t.configPath, status: "error", error: error.message });
+    }
   }
 
   return { dryRun, uninstall, results };
@@ -591,7 +764,11 @@ export function runCli(argv, io = { stdout: process.stdout, stderr: process.stde
     case "pass": {
       let args = {};
       if (flags["json-input"]) {
-        args = JSON.parse(flags["json-input"]);
+        try { args = JSON.parse(flags["json-input"]); }
+        catch { throw new Error("Invalid JSON in --json-input."); }
+        if (!args || typeof args !== "object" || Array.isArray(args)) {
+          throw new Error("--json-input must be an object.");
+        }
       }
       const handoffNote = flags.note ?? args.handoffNote ?? positionals.slice(1).join(" ");
       const merged = {
@@ -618,7 +795,7 @@ export function runCli(argv, io = { stdout: process.stdout, stderr: process.stde
     }
 
     case "history": {
-      const limit = flags.limit ? Number(flags.limit) : undefined;
+      const limit = flags.limit !== undefined ? Number(flags.limit) : undefined;
       io.stdout.write(batonHistory({ project: flags.project, limit }) + "\n");
       return 0;
     }

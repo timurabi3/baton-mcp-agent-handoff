@@ -78,7 +78,7 @@ function startMcpStdioServer() {
     },
     baton_history: {
       description: "Read the recent handoff/progress ledger for this project.",
-      inputSchema: { type: "object", properties: { project: { type: "string" }, limit: { type: "number" } } },
+      inputSchema: { type: "object", properties: { project: { type: "string" }, limit: { type: "integer", minimum: 1 } } },
       handler(args) { return text(batonHistory(args)); },
     },
     baton_init: {
@@ -106,7 +106,7 @@ function startMcpStdioServer() {
       const t = TOOLS[params?.name];
       if (!t) return replyErr(id, -32602, `Unknown tool: ${params?.name}`);
       try { return reply(id, t.handler(params.arguments || {})); }
-      catch (e) { log("tool error:", e.stack || e.message); return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true }); }
+      catch (e) { log("tool error:", params.name); return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true }); }
     }
     if (id !== undefined) replyErr(id, -32601, `Method not found: ${method}`);
   }
@@ -121,7 +121,7 @@ function startMcpStdioServer() {
       buf = buf.slice(nl + 1);
       if (!line) continue;
       try { handle(JSON.parse(line)); }
-      catch (e) { log("bad json line:", e.message); }
+      catch { log("bad json line: invalid request"); }
     }
   });
   process.stdin.on("end", () => process.exit(0));

@@ -44,3 +44,12 @@ A conformant client:
 1. Calls `baton_pick_up` (or reads `HANDOFF.md`) before acting when a baton exists.
 2. Calls `baton_pass` with a non-empty `handoffNote` before ending a work session.
 3. Tags itself via `BATON_AGENT` or `--agent`.
+
+## Parallel writers and recovery
+
+Baton 0.2.1 serializes passes with `.baton/.pass.lock`. Wait for the recorded
+writer to finish. If it has stopped, back up the state, mirror, ledger, lock
+and any `.baton-write-*` folders before reconciling revisions and moving the
+abandoned lock. Each file is replaced atomically. An abrupt stop may leave the
+three files at different revisions. A new pass preserves invalid JSON or an
+existing standalone handoff in `.baton/recovery-*`.
